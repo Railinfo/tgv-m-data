@@ -1,0 +1,87 @@
+name: Compact finished days
+
+# Each night, reduces every finished service day still in the `raw` branch to one final
+# record per trip in trips/<year>/<date>.jsonl.gz on main, then rewrites `raw` as a single
+# commit holding only the last 14 days of snapshots, so the repository does not keep every
+# snapshot forever. A raw day is only dropped once its compacted file is on main.
+on:
+  schedule:
+    - cron: '30 3 * * *' # 04:30 or 05:30 in Paris, while the night pause leaves the feed quiet
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: Branch of Railinfo/tgv-m to take the scripts from (tests only)
+        default: main
+
+permissions:
+  contents: write
+
+concurrency:
+  group: data
+  cancel-in-progress: false
+
+jobs:
+  compact:
+    runs-on: ubuntu-slim
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Railinfo/tgv-m
+          ref: ${{ inputs.source_ref || 'main' }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          path: source
+          sparse-checkout: scripts
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/checkout@v4
+        with:
+          path: main
+      - uses: actions/checkout@v4
+        with:
+          ref: raw
+          path: raw
+          fetch-depth: 1
+      - name: Compact finished days
+        shell: bash
+        run: |
+          set -euo pipefail
+          today=$(TZ=Europe/Paris date +%F)
+          for folder in raw/raw/*/; do
+            day=$(basename "$folder")
+            # A service day is finished once the next Paris day has started.
+            if [[ "$day" < "$today" && ! -f "main/trips/${day:0:4}/$day.jsonl.gz" ]]; then
+              python source/scripts/compact-all-tgv.py --raw-dir raw/raw --out-dir main/trips --date "$day"
+            fi
+          done
+      - name: Save compacted days
+        working-directory: main
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add trips/
+          if ! git diff --cached --quiet; then
+            git commit -qm "Compact $(git diff --cached --name-only | sed 's#.*/##; s#.jsonl.gz##' | paste -sd ' ')"
+            git push -q origin HEAD:main
+          fi
+      - name: Keep only the last 14 days of snapshots
+        working-directory: raw
+        shell: bash
+        run: |
+          set -euo pipefail
+          limit=$(TZ=Europe/Paris date -d '14 days ago' +%F)
+          for folder in raw/*/; do
+            day=$(basename "$folder")
+            if [[ "$day" < "$limit" && -f "../main/trips/${day:0:4}/$day.jsonl.gz" ]]; then
+              rm -rf "$folder"
+            fi
+          done
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git checkout -q --orphan raw-new
+          git add -A raw/
+          git commit -qm "Snapshots since $limit"
+          git push -q --force origin raw-new:raw

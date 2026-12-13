@@ -1,0 +1,67 @@
+name: Collect TGV real-time updates
+
+# Every 15 minutes, saves SNCF's GTFS-RT trip updates of every TGV INOUI and OUIGO trip to the
+# `raw` branch (one gzipped snapshot per run). The collection code is private: it is checked
+# out from Railinfo/tgv-m with a read-only deploy key. Logs print counts only.
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: Branch of Railinfo/tgv-m to take the scripts from (tests only)
+        default: main
+
+permissions:
+  contents: write
+
+concurrency:
+  group: data
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Railinfo/tgv-m
+          ref: ${{ inputs.source_ref || 'main' }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          path: source
+          sparse-checkout: scripts
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q -r source/scripts/requirements-punctuality.txt
+      - uses: actions/checkout@v4
+        with:
+          path: data
+          fetch-depth: 1
+      - name: Open the raw branch
+        working-directory: data
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "$(git ls-remote --heads origin refs/heads/raw)" ]; then
+            git fetch --depth=1 origin raw
+            git checkout -B raw FETCH_HEAD
+          else
+            git checkout --orphan raw
+            git rm -rfq .
+          fi
+      - name: Collect
+        run: python source/scripts/collect-all-tgv.py --output-dir data/raw
+      - name: Save the snapshot
+        working-directory: data
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add raw/
+          if ! git diff --cached --quiet; then
+            git commit -qm "Snapshot $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            git push -q origin HEAD:raw
+          fi
