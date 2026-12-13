@@ -62,7 +62,7 @@ jobs:
           set -euo pipefail
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add trips/
+          if [ -d trips ]; then git add trips/; fi
           if ! git diff --cached --quiet; then
             git commit -qm "Compact $(git diff --cached --name-only | sed 's#.*/##; s#.jsonl.gz##' | paste -sd ' ')"
             git push -q origin HEAD:main
